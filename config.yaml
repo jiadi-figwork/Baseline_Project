@@ -1,0 +1,173 @@
+backtest:
+  symbol: NVDA
+  provider: alpaca
+  interval: 1Min
+  alpaca_feed: iex
+  start: "2026-04-10T09:30:00"
+  end: "2026-04-10T16:00:00"
+  initial_cash: 10000
+  position_size_pct: 0.95
+  # Per-side friction as a fraction of gross trade value.  Charged on BOTH
+  # buy and sell in src/quantbot/backtest.py, so the round-trip cost is 2x.
+  #
+  # Alpaca-realistic breakdown for liquid ETFs (XLK, SPY, ...):
+  #   Alpaca commission ........  0.0    bps   (they're commission-free)
+  #   SEC Section 31 (sell only)  ~0.28  bps   => ~0.14 bps avg per side
+  #   FINRA TAF (sell only)       negligible  ($0.000166/share, < 0.01 bp)
+  #   Slippage (minute-bar fills) 0.5–1.5 bps  per side on liquid ETFs
+  #   -----------------------------------
+  #   Blended per side  ~         0.7–1.7 bps
+  #
+  # 0.00008 = 0.8 bp per side (~1.6 bps round trip) — conservative-realistic
+  # default for sector ETFs on Alpaca.  Drop to 0.00003 for a best-case
+  # (pure reg pass-through, perfect fills) or 0.0 to isolate signal edge
+  # from any friction.
+  #
+  # NOTE: regulatory fees are actually sell-side only; modelling them as a
+  # symmetric per-side cost slightly overstates buy cost and understates
+  # sell cost, but the aggregate over many round-trips is accurate.
+  commission_pct: 0.00005
+
+strategy:
+  short_window: 5
+  long_window: 20
+  use_ema: true
+
+  # --- Single-stock entry gate (run_backtest.py) ---
+  # In scanner mode the cross-sectional ranking is the primary filter, so
+  # these are kept permissive.  For single-symbol backtests they still apply.
+  #
+  # Require only a tiny positive gap — the comparison already screened for
+  # the best stock in the universe, so we don't need extra conviction here.
+  buy_cumsum_threshold: 0.0002
+  # Unlimited accumulation window: signal can fire at any bar after crossover,
+  # not just within the first N bars.  Avoids cutting off valid late entries.
+  buy_accumulation_window_bars: 0
+  buy_min_above_bars: 1
+
+  # Sell when short MA becomes lower than long MA.
+  # Hard exits: stop-loss at 0.8% protects against the worst intraday
+  # reversals.  YTD sweep (73 trading days) showed:
+  #   stop=0.015  -> worst day -1.48%   stop=0.010 -> worst day -1.17%
+  #   stop=0.008  -> worst day -0.94%   stop=0.005 -> worst day -0.77% (over-stopped)
+  # 0.008 is the sweet spot: cuts max DD by ~36% vs 0.015 while only stopping
+  # ~4 trades over the full YTD.  Take-profit disabled — let giveback handle it.
+  max_drawdown_from_peak_pct: 0.0
+  stop_loss_pct: 0.008
+  take_profit_pct: 0.0
+
+  # Profit giveback: once a trade has traded above entry, sell when the
+  # current close has given back this fraction of the unrealised gain from
+  # the post-entry peak.  (peak - close) / (peak - entry) >= threshold.
+  #
+  # YTD sweep on 6 sector ETFs (73 trading days) revealed two regimes:
+  #   0.25 (old) -> +0.320% YTD — dead zone, locks in too aggressively
+  #                 and kills trades that would have reached a clean
+  #                 signal_exit.
+  #   0.10       -> +1.824% YTD — tight giveback, locks small wins fast.
+  #                 Better in trending H2 (+2.44%), worse in choppy H1 (-0.60%).
+  #   0.50       -> +2.355% YTD — lets winners breathe; more trades
+  #                 exit via signal_exit and those are PROFITABLE (+$350)
+  #                 instead of losing (-$604 at 0.25).
+  #   0.60-0.90  -> degrades (giveback too wide; losers round-trip).
+  #
+  # Combined with stop_loss=0.008, gb=0.5 is the robust optimum:
+  # +2.543% YTD, wins in 5/5 out-of-sample windows, lowers worst-day DD.
+  # Set to 0.0 to disable.
+  profit_giveback_pct: 0.5
+
+  # Minimum bars before profit_giveback can fire.
+  #
+  # Hypothesis: the 0-15-min hold bucket (net -$213 in trade analysis) was
+  # caused by giveback firing on small wiggles before trends developed.
+  # Delaying the giveback should protect young winners.
+  #
+  # Empirical sweep on 5-sym + buffer=30 setup DISPROVED this:
+  #   delay=0    -> +7.774% YTD  (best)
+  #   delay=5    -> +6.056%
+  #   delay=10   -> +4.253%
+  #   delay=15   -> +7.369%
+  #   delay=20   -> +3.651%
+  #   delay=30   -> +1.076%  (catastrophic)
+  #   delay=45+  -> +3.1-3.5% (giveback effectively disabled, signal_exit takes over)
+  #
+  # Why: giveback already requires a 50% retracement from peak.  A time gate
+  # lets the peak drift higher, so the retracement threshold needs a larger
+  # absolute pullback to trigger — by then the trade has usually given back
+  # far more than 50% of a bigger paper gain.  The time gate *weakens*
+  # protection instead of adding it.  0 is the right default.
+  giveback_min_hold_bars: 0
+
+  # Chop detector: Kaufman Efficiency Ratio used to down-weight the
+  # scanner score when the underlying bars look choppy rather than
+  # trending.  KER = |close_t - close_{t-W}| / Σ|Δclose_i| over the
+  # trailing W bars, ∈ [0, 1].  The weighted score
+  # `ma_gap_cumsum_chop = ma_gap_cumsum * KER**alpha` replaces the raw
+  # cumsum when score_column='ma_gap_cumsum_chop' (below).
+  #
+  # Grid search (W × alpha × FULL/H1/H2) on 5-sym + buffer=30 setup:
+  #   baseline (disabled)     -> +7.774% (H1 +3.78%, H2 +3.85%) worst -0.65%
+  #   W=30, alpha=0.5  (best) -> +9.588% (H1 +4.00%, H2 +5.38%) worst -0.83%
+  #   W=30, alpha=0.1         -> +8.600% (H1 +4.11%, H2 +4.32%) worst -0.83%
+  #   W=20, alpha=0.5         -> +3.351% (H1 +2.51%, H2 +0.82%) — fails H2
+  #   W=60, alpha=0.5         -> +6.327% (H1 +3.94%, H2 +2.30%) — weaker
+  #   W=90 any                -> degrades H2 (too slow to respond)
+  # W=30 / alpha=0.5 is the ONLY config that lifts both halves and hits a
+  # global best on FULL YTD.  Win rate 54.9% -> 62.3%, days≤-0.3% 5 -> 4.
+  # New tail cost: worst-day -0.65% -> -0.83% (one new losing day in H1
+  # where the chop filter rejected a symbol during noisy trend startup).
+  # Set chop_window_bars=0 to disable (falls back to raw ma_gap_cumsum).
+  chop_window_bars: 30
+  chop_weight_alpha: 0.5
+
+  # --- Scanner settings (run_scanner_backtest.py) ---
+  # Re-rank every 10 bars to track momentum shifts, but only act on ranking
+  # changes when flat (see allow_mid_position_switch below).
+  scan_interval_bars: 10
+  # Primary selectivity gate.  Only symbols with score above this
+  # threshold are eligible for entry.  Score column is selected by
+  # score_column below (default: chop-weighted).
+  min_score_threshold: 0.0008
+  # Which prepared-signal column the scanner ranks on.
+  #   ma_gap_cumsum       = raw MA-gap accumulation (legacy)
+  #   ma_gap_cumsum_chop  = raw cumsum * Kaufman Efficiency Ratio**alpha
+  # See chop_window_bars / chop_weight_alpha above.
+  score_column: ma_gap_cumsum_chop
+  # Skip the first 30 bars (9:30–10:00) to avoid opening-volatility false signals.
+  # Tier-1 sweep on 6-sym universe (73 trading days):
+  #   buffer=15 (old)  -> +2.543% YTD   (9am hour loses -$184 across 35 trades)
+  #   buffer=30         -> +4.968% YTD
+  #   buffer=45         -> +5.831% YTD  (diminishing returns)
+  # Combined with dropping XLF (structural loser, -$174 net across 44 trades)
+  # the 5-sym + buffer=30 combo hits +7.774% YTD with lower worst-day DD.
+  open_buffer_bars: 30
+  # Morning-only trading window.  April 2026 baseline showed entries after
+  # noon were net-negative (-$1,402) while morning entries (10:00–11:59)
+  # were net-positive (+$291).  150 bars from 9:30 open = 12:00 cutoff.
+  # Existing positions still honour stop_loss / signal_exit / forced_end.
+  # Set to 0 to disable the cutoff (entries allowed all day).
+  entry_cutoff_bars: 150
+  # Minimum bars before signal_exit can fire.  With switching disabled, this
+  # only affects the MA-reversal exit — keeps us from bailing on a 1-bar noise
+  # crossover.  15 bars = 15-minute minimum ride.
+  min_hold_bars: 15
+  # KEY CHANGE: do NOT rotate mid-position.
+  # Analysis across 12 days showed:
+  #   signal_exit trades  →  16/16 profitable, net +$361
+  #   scanner_switch exits → 106 trades, net -$2,301 (fees alone = $1,968)
+  # NOTE: those fee numbers were computed under the old 1-bp commission
+  # assumption; with the corrected ~0.8-bp Alpaca-realistic value above
+  # the fee drag is ~8x smaller, but the *signal* conclusion still holds —
+  # scanner_switch exits lost on PnL before fees too.
+  # Scanner still re-ranks every scan_interval_bars to choose the NEXT entry
+  # after the current position closes naturally (signal_exit or stop_loss).
+  allow_mid_position_switch: false
+
+paper_trading:
+  enabled: false
+  symbol: NVDA
+  timeframe: 1Min
+  data_feed: iex
+  lookback_days: 10
+  qty: 0
+  trade_date: null

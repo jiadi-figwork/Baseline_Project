@@ -1,0 +1,162 @@
+# config_xs_ma_area_v2.yaml — XS MA-area v2 backtest configuration.
+#
+# Pass with `--config config_xs_ma_area_v2.yaml` to run_xs_ma_area_v2.py
+# and compare_xs_ma_area_v2.py.  CLI flags still override values here.
+#
+#   python3 run_xs_ma_area_v2.py     --config config_xs_ma_area_v2.yaml
+#   python3 compare_xs_ma_area_v2.py --config config_xs_ma_area_v2.yaml
+
+# ---------------------------------------------------------------------------
+# DATA
+# ---------------------------------------------------------------------------
+data:
+  # Year folders to process.  Mapping to actual data dirs lives in
+  # run_dynamic_intraday.DATA_DIRS — only the keys are referenced here.
+  years: ["2023", "2024","2025", "2026"]
+
+  # Universe.  Set to null (or omit) to use STOCKS_50_BY_ADV from
+  # run_dynamic_intraday.py.  Otherwise list tickers explicitly.
+  #
+  # Curated by MULTI-YEAR CONSISTENCY (results_xs_ma_area_v2_single,
+  # post chop-fix run): symbols positive in ≥3 of the 4 years
+  # (2023, 2024, 2025, 2026 YTD).  Stronger signal than raw 4-year
+  # compound because edge that survives multiple regime shifts is
+  # more likely to hold forward.
+  #
+  # 4-of-4 positive (gold standard):  CAT, MS
+  # 3-of-4 positive:                  AVGO, COST, ADBE, C, WFC, VZ,
+  #                                    CSCO, META, HD, AMZN
+  symbols: [
+    "CAT",  "MS",   "AVGO", "COST", "ADBE", "C",
+    "WFC",  "VZ",   "CSCO", "META", "HD",   "AMZN"
+  ]
+
+  # Per-side commission (fraction).  0.00005 = 0.5 bp per side, 1.0 bp round trip.
+  commission_pct: 0.00005
+
+  # Where to write trades_*.csv, daily_*.csv, summary.csv, report.png, etc.
+  out_dir: results/results_xs_ma_area_v2
+
+
+# ---------------------------------------------------------------------------
+# SWEEP — cartesian product of these three lists defines the variants.
+# Defaults below produce 3 × 2 × 2 = 12 variants.
+# ---------------------------------------------------------------------------
+sweep:
+  # EMA fast,slow pairs (fast must be < slow).
+  ma_pairs:
+    - [9, 21]
+
+  # Minimum index_pct = (ema_fast − ema_slow) / close × 100, in % units.
+  # Higher = require a deeper cross before accepting the signal.
+  idx_thresholds: [0.20]
+
+  # Minimum cumulative area_pct since the last fresh cross-up, in %·bars units.
+  # Higher = require the cross to have *persisted* longer before entry.
+  area_thresholds: [2.0]
+
+
+# ---------------------------------------------------------------------------
+# STRATEGY — rules applied to every variant in the sweep.
+# ---------------------------------------------------------------------------
+strategy:
+  # Allocation scheme.
+  #   "cash_fraction": each new entry takes allocation_fraction of unused cash
+  #                    (e.g. 0.5 → 0.50, 0.25, 0.125 sequentially).
+  #   "slot":          fixed weights per ranking slot (slot_weights below).
+  #                    Length of slot_weights MUST equal k_max.
+  allocation_mode: "slot"
+
+  # Hard cap on simultaneous open positions.
+  k_max: 4
+
+  # Slot weights for slot mode.  Index 0 = first held position (largest
+  # area among the day's candidates); subsequent slots are ranked by
+  # arrival order.  When a position closes its slot is freed and reused
+  # by the next entry.
+  slot_weights: [0.40, 0.30, 0.20, 0.10]
+
+  # Per-entry capital share for cash_fraction mode (ignored in slot mode).
+  allocation_fraction: 0.5
+
+  # ----- Chop suppression ----------------------------------------------------
+  # Require signal_active to be true for N consecutive bars before entry
+  # fires.  N=1 = legacy behaviour (no delay).  N=2 inserts a 1-bar delay
+  # that filters single-bar noise crosses.
+  #
+  # Empirical 4-year results (50-sym single-position, 2023-2026 YTD):
+  #   N=1: CAT +16.4%, MS +8.9%, PLTR −24.5%   (raw — no chop fixes)
+  #   N=2: CAT +19.9%, MS +12.9%, PLTR −19.6% (all chop fixes on, this default)
+  # The 1-bar delay HELPS even momentum names over the 4-year window —
+  # an in-period 2026 regression I previously cited turned out to be a
+  # single-year artifact, not a structural cost.  Keep N=2.
+  entry_confirmation_bars: 2
+
+  # After a hard_stop on symbol X, block new entries on X for this many
+  # minutes (death-loop prevention).  0 disables.
+  symbol_cooldown_min: 30
+
+  # Cap hard_stop count per symbol per trading day; further entries are
+  # blocked once reached (extreme-chop circuit breaker).  0 disables.
+  max_stops_per_symbol_per_day: 2
+
+  # ----- Exit sizing mode ----------------------------------------------------
+  # "fixed"  — use the literal hard_stop_pct / trail_activation_pct below.
+  # "atr"    — at entry, set stop_pct = clamp(stop_atr_mult * ATR_pct, min, max)
+  #            and trail_act_pct = clamp(trail_activation_atr_mult * ATR_pct, …)
+  #            using the entry bar's 30-bar ATR.  Locked at entry — values
+  #            do NOT change mid-trade.
+  exit_sizing_mode: "fixed"
+
+  # ----- FIXED-mode parameters (used when exit_sizing_mode == "fixed") -------
+  # Hard floor stop, in % below entry price.  Always active.
+  # 0.5 = exit if close < entry × (1 − 0.005).
+  hard_stop_pct: 0.5
+
+  # The 50%-give-back trail only ARMS once the trade has cleared this much
+  # gain (% above entry).  Below this threshold only the hard stop applies,
+  # which avoids the v1 pathology of stopping out on the first downtick.
+  # Set anywhere in 0.5–0.8 to give winners more room before the trail bites.
+  trail_activation_pct: 1.0
+
+  # ----- ATR-mode parameters (used when exit_sizing_mode == "atr") -----------
+  # Window for the ATR rolling-mean (bars).  30 ≈ recent half-hour at 1-min.
+  atr_window_bars: 30
+
+  # Multipliers: stop_pct      = stop_atr_mult * ATR_pct
+  #              trail_act_pct = trail_activation_atr_mult * ATR_pct
+  # Calibrated so that at universe-median ATR (~0.06%) the resulting values
+  # land near the fixed defaults: 8.5 * 0.06 ≈ 0.5% stop, and the trail
+  # multiplier is set to 10 to deliver a ~0.6% baseline trail per the
+  # current preference (closer to 0.5–0.8 baseline).
+  stop_atr_mult: 7.0
+  trail_activation_atr_mult: 6.0
+
+  # Hard clamps on the ATR-derived values (% of entry price).  Protect
+  # against pathological ATR readings during warmup, halts, etc.  You can
+  # also use trail_activation_pct_min as a floor: setting it to 0.6 means
+  # the give-back trail will never engage before +0.6% gain even if ATR
+  # crashes.
+  stop_pct_min: 0.10
+  stop_pct_max: 1.50
+  trail_activation_pct_min: 0.30
+  trail_activation_pct_max: 1.00
+
+  # ---------------------------------------------------------------------------
+  # Minimum bars after RTH open before any new entry can fire.
+  warmup_minutes: 30
+
+  # End-of-day flatten time, expressed as minutes past midnight (ET-relative
+  # since the data is timezone-naive RTH-sliced).  955 = 15:55.
+  exit_minute_of_day: 955
+
+
+# ---------------------------------------------------------------------------
+# REPORT — settings for compare_xs_ma_area_v2.py.
+# ---------------------------------------------------------------------------
+report:
+  # How many best- and worst-day signal charts to emit per variant.
+  # Each chart shows the top 9 contributing symbols on that day with
+  # entry (▲) / exit (▼) markers and EMA overlays.
+  n_best_days: 5
+  n_worst_days: 5

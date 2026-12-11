@@ -1,0 +1,25 @@
+# Secrets (Alpaca API keys live here; never commit)
+.env
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# IDE / OS
+.idea/
+.DS_Store
+
+# Large market data and generated output (kept locally; too big for GitHub)
+data/
+Trade/data/
+results/
+Trade/logs/
+Trade/state/
+*.log
+
+# Temp / lock files
+*.tmp
+.~lock.*#

@@ -1,0 +1,22 @@
+data:
+  years: ["2026"]
+  symbols: ["AAPL","MSFT","NVDA","AMD","INTC","TSLA","MU","CRM"]
+  commission_pct: 0.00005
+  out_dir: results/_smoke_slot
+sweep:
+  ma_pairs: [[10, 25]]
+  idx_thresholds: [0.20]
+  area_thresholds: [2.0]
+strategy:
+  allocation_mode: "slot"
+  k_max: 4
+  slot_weights: [0.40, 0.30, 0.20, 0.10]
+  allocation_fraction: 0.5
+  hard_stop_pct: 0.5
+  trail_activation_pct: 1.0
+  exit_sizing_mode: "fixed"
+  warmup_minutes: 30
+  exit_minute_of_day: 955
+report:
+  n_best_days: 2
+  n_worst_days: 2

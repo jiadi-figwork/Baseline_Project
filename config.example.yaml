@@ -1,0 +1,30 @@
+backtest:
+  symbol: NVDA
+  provider: alpaca
+  interval: 1Min
+  alpaca_feed: iex
+  start: "2026-04-10T09:30:00"
+  end: "2026-04-10T16:00:00"
+  initial_cash: 10000
+  position_size_pct: 0.95
+  commission_pct: 0.001
+
+strategy:
+  short_window: 5
+  long_window: 20
+  use_ema: true
+  buy_cumsum_threshold: 0.0015
+  buy_accumulation_window_bars: 5
+  buy_min_above_bars: 1
+  max_drawdown_from_peak_pct: 0.0
+  stop_loss_pct: 0.0
+  take_profit_pct: 0.0
+
+paper_trading:
+  enabled: false
+  symbol: NVDA
+  timeframe: 1Min
+  data_feed: iex
+  lookback_days: 10
+  qty: 1
+  trade_date: null

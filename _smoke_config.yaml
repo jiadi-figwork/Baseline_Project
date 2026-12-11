@@ -1,0 +1,24 @@
+# Smoke-test config: tiny universe, one variant, one year.
+data:
+  years: ["2026"]
+  symbols: ["AAPL", "MSFT", "NVDA", "AMD", "INTC"]
+  commission_pct: 0.00005
+  out_dir: results/_smoke_config
+
+sweep:
+  ma_pairs:
+    - [9, 21]
+  idx_thresholds: [0.10]
+  area_thresholds: [5.0]
+
+strategy:
+  allocation_fraction: 0.5
+  k_max: 3
+  hard_stop_pct: 0.5
+  trail_activation_pct: 0.3
+  warmup_minutes: 30
+  exit_minute_of_day: 955
+
+report:
+  n_best_days: 3
+  n_worst_days: 3
